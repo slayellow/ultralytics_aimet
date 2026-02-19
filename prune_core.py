@@ -588,8 +588,12 @@ def _save_pruned_artifacts(
     except Exception as exc:
         # FX GraphModule can fail pickling after AIMET graph rewrites.
         save_errors["torch_save_full_model"] = f"{type(exc).__name__}: {exc}"
+        # Explicitly move DownsampleLayer keep_tensors to CPU before tracing
+        for m in model_cpu.modules():
+            if hasattr(m, "keep_tensor") and torch.is_tensor(m.keep_tensor):
+                m.keep_tensor = m.keep_tensor.to("cpu")
         dummy = torch.zeros(1, 3, args.imgsz, args.imgsz, device="cpu")
-        traced = torch.jit.trace(model_cpu, dummy, strict=False)
+        traced = torch.jit.trace(model_cpu, dummy, strict=False, check_trace=False)
         traced.save(str(full_model_jit_path))
         full_model_path = full_model_jit_path
         metadata["full_model_format"] = "torchscript_trace"
