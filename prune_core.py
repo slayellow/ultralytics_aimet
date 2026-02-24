@@ -588,18 +588,27 @@ def _save_pruned_artifacts(
     except Exception as exc:
         # FX GraphModule can fail pickling after AIMET graph rewrites.
         save_errors["torch_save_full_model"] = f"{type(exc).__name__}: {exc}"
-        # Explicitly move DownsampleLayer keep_tensors to CPU before tracing
-        for m in model_cpu.modules():
-            if hasattr(m, "keep_tensor") and torch.is_tensor(m.keep_tensor):
-                m.keep_tensor = m.keep_tensor.to("cpu")
-        dummy = torch.zeros(1, 3, args.imgsz, args.imgsz, device="cpu")
-        traced = torch.jit.trace(model_cpu, dummy, strict=False, check_trace=False)
-        traced.save(str(full_model_jit_path))
-        full_model_path = full_model_jit_path
-        metadata["full_model_format"] = "torchscript_trace"
+        try:
+            # Explicitly move DownsampleLayer keep_tensors to CPU before tracing
+            for m in model_cpu.modules():
+                if hasattr(m, "keep_tensor") and torch.is_tensor(m.keep_tensor):
+                    m.keep_tensor = m.keep_tensor.to("cpu")
+            dummy = torch.zeros(1, 3, args.imgsz, args.imgsz, device="cpu")
+            traced = torch.jit.trace(model_cpu, dummy, strict=False, check_trace=False)
+            traced.save(str(full_model_jit_path))
+            full_model_path = full_model_jit_path
+            metadata["full_model_format"] = "torchscript_trace"
+        except Exception as exc2:
+            save_errors["jit_trace_fallback"] = f"{type(exc2).__name__}: {exc2}"
+            metadata["full_model_format"] = "save_failed"
+            print(f"WARNING: Could not save pruned full model: {save_errors}")
 
     state = model_cpu.state_dict()
-    torch.save(state, state_dict_path)
+    try:
+        torch.save(state, state_dict_path)
+    except Exception as exc:
+        save_errors["torch_save_state_dict"] = f"{type(exc).__name__}: {exc}"
+        print(f"WARNING: Could not save state_dict: {exc}")
 
     checkpoint_payload: dict[str, Any] = {"state_dict": state, "meta": metadata}
     if metadata["full_model_format"] == "torch_save":
@@ -611,9 +620,13 @@ def _save_pruned_artifacts(
         torch.save(checkpoint_payload, checkpoint_path)
     except Exception as exc:
         save_errors["torch_save_checkpoint"] = f"{type(exc).__name__}: {exc}"
-        checkpoint_payload.pop("model", None)
-        checkpoint_payload["full_model_path"] = str(full_model_path)
-        torch.save(checkpoint_payload, checkpoint_path)
+        try:
+            checkpoint_payload.pop("model", None)
+            checkpoint_payload["full_model_path"] = str(full_model_path)
+            torch.save(checkpoint_payload, checkpoint_path)
+        except Exception as exc2:
+            save_errors["torch_save_checkpoint_fallback"] = f"{type(exc2).__name__}: {exc2}"
+            print(f"WARNING: Could not save checkpoint: {save_errors}")
 
     if save_errors:
         metadata["save_fallbacks"] = save_errors
